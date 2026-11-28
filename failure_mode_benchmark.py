@@ -31,6 +31,9 @@ def main():
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.2, random_state=42, stratify=y
     )
+    train_positives = int(y_train.sum())
+    train_negatives = len(y_train) - train_positives
+    scale_pos_weight = train_negatives / train_positives
 
     preprocessing = ColumnTransformer([
         ("numeric", StandardScaler(), NUMERIC_FEATURES),
@@ -45,12 +48,17 @@ def main():
             random_state=42, eval_metric="logloss", tree_method="hist", n_jobs=1
         ),
     }
+    models["XGBoost (class-weighted)"] = clone(models["XGBoost"]).set_params(
+        scale_pos_weight=scale_pos_weight
+    )
     prevalence = float(y_test.mean())
 
     print(f"Target: {target} ({int(counts[target])} positives overall)")
     print("Split: stratified 80/20, random_state=42")
-    print(f"Train positives: {int(y_train.sum())}/{len(y_train)}")
+    print(f"Train positives: {train_positives}/{len(y_train)}")
     print(f"Test positives: {int(y_test.sum())}/{len(y_test)}")
+    print(f"Training scale_pos_weight: {train_negatives}/{train_positives} = {scale_pos_weight:.6f}")
+    average_precisions = {}
     for name, classifier in models.items():
         model = Pipeline([
             ("preprocessing", clone(preprocessing)),
@@ -59,7 +67,10 @@ def main():
         model.fit(X_train, y_train)
         scores = model.predict_proba(X_test)[:, 1]
         average_precision = average_precision_score(y_test, scores)
+        average_precisions[name] = average_precision
         print(f"{name} test average precision: {average_precision:.6f}")
+    difference = average_precisions["XGBoost (class-weighted)"] - average_precisions["XGBoost"]
+    print(f"XGBoost AP difference (class-weighted - unweighted): {difference:+.6f}")
     print(f"Test prevalence (no-skill AP reference): {prevalence:.6f} ({prevalence:.2%})")
 
 
