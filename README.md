@@ -94,6 +94,8 @@ Run `python failure_mode_counts.py` to print each failure mode's positive count 
 
 Run `python failure_mode_benchmark.py` to compare fixed Logistic Regression and XGBoost models on the most common of TWF, HDF, PWF, and OSF using held-out average precision and test prevalence as a reference.
 
+Add `--cv` to run paired 5-fold stratified cross-validation of the raw and derived XGBoost features on the training partition only.
+
 ---
 
 ## 🤖 Machine Learning Models
