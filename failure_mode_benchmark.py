@@ -3,11 +3,15 @@ from math import pi
 from pathlib import Path
 from statistics import mean, pstdev
 
+import numpy as np
 import pandas as pd
 from sklearn.base import clone
 from sklearn.compose import ColumnTransformer
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import average_precision_score
+from sklearn.metrics import (
+    average_precision_score, confusion_matrix, precision_recall_curve,
+    precision_score, recall_score,
+)
 from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
@@ -33,32 +37,45 @@ def add_physical_features(X):
     return features
 
 
-def evaluate_average_precision(classifier, X_train, y_train, X_test, y_test, derived=False):
+def fit_model(classifier, X_train, y_train, derived=False, class_weighted=False):
     numeric_features = NUMERIC_FEATURES
     if derived:
         X_train = add_physical_features(X_train)
-        X_test = add_physical_features(X_test)
         numeric_features = NUMERIC_FEATURES + ENGINEERED_FEATURES
     preprocessing = ColumnTransformer([
         ("numeric", StandardScaler(), numeric_features),
         ("type", OneHotEncoder(handle_unknown="ignore"), ["Type"]),
     ])
+    classifier = clone(classifier)
+    if class_weighted:
+        classifier.set_params(
+            scale_pos_weight=int((y_train == 0).sum()) / int((y_train == 1).sum())
+        )
     model = Pipeline([
         ("preprocessing", preprocessing),
-        ("classifier", clone(classifier)),
+        ("classifier", classifier),
     ])
-    model.fit(X_train, y_train)
+    return model.fit(X_train, y_train)
+
+
+def evaluate_average_precision(classifier, X_train, y_train, X_test, y_test, derived=False):
+    model = fit_model(classifier, X_train, y_train, derived=derived)
+    if derived:
+        X_test = add_physical_features(X_test)
     scores = model.predict_proba(X_test)[:, 1]
     return average_precision_score(y_test, scores)
 
 
+def stratified_folds(X_train, y_train):
+    return StratifiedKFold(n_splits=5, shuffle=True, random_state=42).split(X_train, y_train)
+
+
 def cross_validate_features(classifier, X_train, y_train):
-    folds = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     raw_scores, derived_scores = [], []
     print(f"CV partition: {len(y_train)} training rows ({int(y_train.sum())} positives)")
     print("CV: 5 stratified folds, shuffle=True, random_state=42; unweighted XGBoost")
     for fold, (train_indices, validation_indices) in enumerate(
-        folds.split(X_train, y_train), start=1
+        stratified_folds(X_train, y_train), start=1
     ):
         scores = []
         for derived in (False, True):
@@ -78,11 +95,52 @@ def cross_validate_features(classifier, X_train, y_train):
     print(f"Derived features improved: {improved}/5 folds")
 
 
+def select_recall_threshold(y_true, scores, minimum_recall=0.85):
+    _, recalls, thresholds = precision_recall_curve(y_true, scores)
+    return float(thresholds[recalls[:-1] >= minimum_recall].max())
+
+
+def analyze_threshold(classifier, X_train, y_train, X_test, y_test):
+    oof_scores = np.empty(len(y_train), dtype=float)
+    for train_indices, validation_indices in stratified_folds(X_train, y_train):
+        model = fit_model(
+            classifier, X_train.iloc[train_indices], y_train.iloc[train_indices],
+            class_weighted=True,
+        )
+        oof_scores[validation_indices] = model.predict_proba(
+            X_train.iloc[validation_indices]
+        )[:, 1]
+
+    threshold = select_recall_threshold(y_train, oof_scores)
+    validation_recall = recall_score(y_train, oof_scores >= threshold)
+    model = fit_model(classifier, X_train, y_train, class_weighted=True)
+    predictions = model.predict_proba(X_test)[:, 1] >= threshold
+    _, false_alarms, missed_failures, _ = confusion_matrix(
+        y_test, predictions, labels=[0, 1]
+    ).ravel()
+
+    print("Configuration: raw-feature XGBoost; training-fold negatives/positives class weights")
+    print("Threshold selection: 5-fold training OOF scores; recall target >= 85%")
+    print(f"Train positives: {int(y_train.sum())}/{len(y_train)}")
+    print(f"Test positives: {int(y_test.sum())}/{len(y_test)}")
+    print(f"Threshold (score >= threshold): {threshold!r}")
+    print(f"Validation recall (OOF): {validation_recall:.6f} ({validation_recall:.2%})")
+    print(f"Held-out precision: {precision_score(y_test, predictions, zero_division=0):.6f}")
+    print(f"Held-out recall: {recall_score(y_test, predictions):.6f}")
+    print(f"Held-out false alarms (FP): {false_alarms}")
+    print(f"Held-out missed failures (FN): {missed_failures}")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Benchmark the most common failure mode.")
-    parser.add_argument(
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument(
         "--cv", action="store_true",
         help="Compare raw and derived XGBoost features with 5-fold CV on training rows only.",
+    )
+    modes.add_argument(
+        "--threshold-analysis", action="store_true",
+        help="Select an 85%-recall cutoff on training OOF scores, then evaluate held-out data.",
     )
     args = parser.parse_args()
     data = pd.read_csv(DATASET_PATH)
@@ -100,6 +158,10 @@ def main():
     if args.cv:
         print(f"Target: {target} ({int(counts[target])} positives overall)")
         cross_validate_features(xgb_baseline, X_train, y_train)
+        return
+    if args.threshold_analysis:
+        print(f"Target: {target} ({int(counts[target])} positives overall)")
+        analyze_threshold(xgb_baseline, X_train, y_train, X_test, y_test)
         return
 
     train_positives = int(y_train.sum())

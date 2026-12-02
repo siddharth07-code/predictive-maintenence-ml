@@ -96,6 +96,8 @@ Run `python failure_mode_benchmark.py` to compare fixed Logistic Regression and 
 
 Add `--cv` to run paired 5-fold stratified cross-validation of the raw and derived XGBoost features on the training partition only.
 
+Add `--threshold-analysis` to select the highest cutoff reaching 85% recall on training out-of-fold scores for raw-feature, class-weighted XGBoost, then evaluate that fixed cutoff on the held-out test set.
+
 ---
 
 ## 🤖 Machine Learning Models
