@@ -114,21 +114,31 @@ def analyze_threshold(classifier, X_train, y_train, X_test, y_test):
     threshold = select_recall_threshold(y_train, oof_scores)
     validation_recall = recall_score(y_train, oof_scores >= threshold)
     model = fit_model(classifier, X_train, y_train, class_weighted=True)
-    predictions = model.predict_proba(X_test)[:, 1] >= threshold
-    _, false_alarms, missed_failures, _ = confusion_matrix(
-        y_test, predictions, labels=[0, 1]
-    ).ravel()
+    test_scores = model.predict_proba(X_test)[:, 1]
+    results = []
+    for cutoff in (0.50, threshold):
+        predictions = test_scores >= cutoff
+        _, false_alarms, missed_failures, _ = confusion_matrix(
+            y_test, predictions, labels=[0, 1]
+        ).ravel()
+        results.append({
+            "Threshold": cutoff,
+            "Precision": precision_score(y_test, predictions, zero_division=0),
+            "Recall": recall_score(y_test, predictions),
+            "False alarms": int(false_alarms),
+            "Missed failures": int(missed_failures),
+        })
 
     print("Configuration: raw-feature XGBoost; training-fold negatives/positives class weights")
     print("Threshold selection: 5-fold training OOF scores; recall target >= 85%")
     print(f"Train positives: {int(y_train.sum())}/{len(y_train)}")
     print(f"Test positives: {int(y_test.sum())}/{len(y_test)}")
-    print(f"Threshold (score >= threshold): {threshold!r}")
     print(f"Validation recall (OOF): {validation_recall:.6f} ({validation_recall:.2%})")
-    print(f"Held-out precision: {precision_score(y_test, predictions, zero_division=0):.6f}")
-    print(f"Held-out recall: {recall_score(y_test, predictions):.6f}")
-    print(f"Held-out false alarms (FP): {false_alarms}")
-    print(f"Held-out missed failures (FN): {missed_failures}")
+    print("Held-out comparison (score >= threshold):")
+    print(pd.DataFrame(results).to_string(
+        index=False, float_format="{:.6f}".format,
+        formatters={"Threshold": lambda value: "0.50" if value == 0.50 else repr(float(value))},
+    ))
 
 
 def main():
